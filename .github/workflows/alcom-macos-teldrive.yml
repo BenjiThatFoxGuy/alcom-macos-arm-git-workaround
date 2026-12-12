@@ -1,0 +1,66 @@
+name: Build ALCOM macOS to Teldrive
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alcom-macos-teldrive-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-upload:
+    runs-on: macos-26
+    timeout-minutes: 120
+    env:
+      CARGO_TERM_COLOR: always
+      TELDRIVE_BASE_URL: ${{ vars.TELDRIVE_BASE_URL }}
+      TELDRIVE_API_KEY: ${{ secrets.TELDRIVE_API_KEY }}
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Update Rust and add Apple targets
+        run: |
+          rustup update stable
+          rustup target add aarch64-apple-darwin
+          rustup target add x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-build-gui-universal-apple-darwin
+
+      - name: Cache JavaScript dependencies
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.npm
+            ${{ github.workspace }}/vrc-get-gui/.next/cache
+            ${{ github.workspace }}/vrc-get-gui/build
+          key: ${{ runner.os }}-nextjs-${{ hashFiles('vrc-get-gui/package-lock.json') }}-${{ hashFiles('vrc-get-gui/**/*.js', 'vrc-get-gui/**/*.jsx', 'vrc-get-gui/**/*.ts', 'vrc-get-gui/**/*.tsx') }}
+          restore-keys: |
+            ${{ runner.os }}-nextjs-${{ hashFiles('vrc-get-gui/package-lock.json') }}-
+
+      - name: Add commit hash to version
+        shell: bash
+        run: |
+          cp vrc-get-gui/Cargo.toml vrc-get-gui/Cargo.toml.bak
+          sed -E "/^version/s/\"$/+$(git rev-parse --short HEAD)\"/" < vrc-get-gui/Cargo.toml.bak > vrc-get-gui/Cargo.toml
+
+      - name: Disable bundling updater
+        shell: bash
+        run: |
+          cp vrc-get-gui/Tauri.toml vrc-get-gui/Tauri.toml.bak
+          grep -v "remove if ci" < vrc-get-gui/Tauri.toml.bak > vrc-get-gui/Tauri.toml
+
+      - name: Build, bundle, and upload to Teldrive
+        env:
+          GITHUB_SHA: ${{ github.sha }}
+        run: |
+          cargo xtask build-alcom --release --target universal-apple-darwin --devtools
+          cargo xtask bundle-alcom --release --target universal-apple-darwin --bundles app,dmg,app-updater
+          python3 .github/scripts/upload-to-teldrive.py target/universal-apple-darwin/release/bundle
