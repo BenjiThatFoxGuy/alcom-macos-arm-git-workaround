@@ -15,7 +15,7 @@ use objc2::AllocAnyThread;
 use objc2_app_kit::{
     NSApplicationActivationOptions, NSRunningApplication, NSWorkspace, NSWorkspaceOpenConfiguration,
 };
-use objc2_foundation::{NSError, NSProcessInfo, NSString, NSURL};
+use objc2_foundation::{NSDictionary, NSError, NSProcessInfo, NSString, NSURL};
 use std::ffi::OsStr;
 use std::io;
 use std::io::Cursor;
@@ -73,9 +73,13 @@ pub(crate) async fn start_command(
             .map(|arg| arg.to_str())
             .collect::<Option<Vec<&str>>>(),
     ) {
-        // The path is executable of an app bundle.
+        // The path is executable of the application bundle.
         log::info!("launch_new_app_with_ns_workspace: {app_bundle_path:?}");
-        launch_new_app_with_ns_workspace(app_bundle_path, &args).await
+        let path = options
+            .path
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned());
+        launch_new_app_with_ns_workspace(app_bundle_path, &args, path).await
     } else {
         // The path is not executable of an app bundle.
         // We use normal app part.
@@ -128,18 +132,19 @@ pub(crate) async fn launch_app_bundle(app_bundle: &Path) -> io::Result<()> {
     let app_bundle = app_bundle
         .to_str()
         .ok_or_else(|| io::Error::other("non-UTF-8 app bundle path"))?;
-    launch_new_app_with_ns_workspace(app_bundle, &[]).await
+    launch_new_app_with_ns_workspace(app_bundle, &[], None).await
 }
 
 fn launch_new_app_with_ns_workspace(
     app_bundle_path: &str,
     args: &[&str],
+    path: Option<String>,
 ) -> impl Future<Output = io::Result<()>> {
     struct FutureImpl {
         state: Arc<Mutex<State>>,
     }
     enum State {
-        Initial(String, Vec<String>),
+        Initial(String, Vec<String>, Option<String>),
         Pending(std::task::Waker),
         WithResult(io::Result<()>),
         Finished,
@@ -151,15 +156,15 @@ fn launch_new_app_with_ns_workspace(
         fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
             let mut state = self.state.lock().unwrap();
             match state.deref_mut() {
-                State::Initial(_, _) => {
+                State::Initial(_, _, _) => {
                     // It was the initial state. Move to pending and dispatch
-                    let State::Initial(app_bundle_path, args) =
+                    let State::Initial(app_bundle_path, args, path) =
                         std::mem::replace(&mut *state, State::Pending(cx.waker().clone()))
                     else {
                         unreachable!()
                     };
                     let state = self.state.clone();
-                    do_launch(app_bundle_path, args, move |result| {
+                    do_launch(app_bundle_path, args, path, move |result| {
                         let mut state = state.lock().unwrap();
                         let State::Pending(_) = &*state else {
                             unreachable!();
@@ -195,6 +200,7 @@ fn launch_new_app_with_ns_workspace(
     fn do_launch(
         app_bundle_path: String,
         args: Vec<String>,
+        path: Option<String>,
         on_result: impl Fn(io::Result<()>) + Send + Sync + 'static,
     ) {
         DispatchQueue::main().exec_async(move || unsafe {
@@ -207,6 +213,12 @@ fn launch_new_app_with_ns_workspace(
                     .map(|arg| NSString::from_str(arg))
                     .collect::<Retained<_>>(),
             );
+            if let Some(path) = path {
+                let key = NSString::from_str("PATH");
+                let value = NSString::from_str(&path);
+                let environment = NSDictionary::from_slices(&[&key], &[&value]);
+                configuration.setEnvironment(&environment);
+            }
 
             NSWorkspace::sharedWorkspace().openApplicationAtURL_configuration_completionHandler(
                 &NSURL::initFileURLWithPath(NSURL::alloc(), &NSString::from_str(&app_bundle_path)),
@@ -230,6 +242,7 @@ fn launch_new_app_with_ns_workspace(
         state: Arc::new(Mutex::new(State::Initial(
             app_bundle_path.into(),
             args.iter().cloned().map(Into::into).collect(),
+            path,
         ))),
     }
 }
@@ -255,9 +268,12 @@ pub(crate) fn fix_env_variables(_: &mut Command) {
 }
 
 pub(crate) fn apply_start_options(
-    _command: &mut std::process::Command,
-    _options: &crate::os::StartOptions,
+    command: &mut std::process::Command,
+    options: &crate::os::StartOptions,
 ) {
+    if let Some(path) = &options.path {
+        command.env("PATH", path);
+    }
 }
 
 pub fn is_noexec(path: &Path) -> bool {

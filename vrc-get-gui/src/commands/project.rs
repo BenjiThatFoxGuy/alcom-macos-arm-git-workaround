@@ -688,6 +688,8 @@ async fn unity_start_options(libxml2_action: Libxml2MissingAction) -> StartOptio
     StartOptions {
         #[cfg(target_os = "linux")]
         library_dir: crate::unity_dependency::libxml2_library_dir_for_launch(libxml2_action).await,
+        #[cfg(target_os = "macos")]
+        path: crate::os::homebrew_git_path(),
     }
 }
 
