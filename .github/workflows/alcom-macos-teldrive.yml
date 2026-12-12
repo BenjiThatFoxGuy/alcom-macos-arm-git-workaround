@@ -24,6 +24,11 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Validate Teldrive configuration
+        run: |
+          test -n "$TELDRIVE_BASE_URL" || { echo "TELDRIVE_BASE_URL repository variable is missing" >&2; exit 1; }
+          test -n "$TELDRIVE_API_KEY" || { echo "TELDRIVE_API_KEY secret is missing" >&2; exit 1; }
+
       - name: Update Rust and add Apple targets
         run: |
           rustup update stable
